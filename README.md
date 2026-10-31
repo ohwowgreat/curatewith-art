@@ -12,10 +12,12 @@ Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 
 ## Stack
 
-- **Frontend** — single-file `public/index.html`, vanilla JS, no build step
-- **Backend** — `party/server.ts`, a [PartyKit](https://partykit.io) edge server handling both HTTP artwork queries and WebSocket room state
+- **Frontend** — single-file `public/index.html`, vanilla JS, bundled into the Worker as a text module
+- **HTTP backend** — `worker.js`, a Cloudflare Worker serving the site, artwork queries (`party/api.ts`), and image resolution (`party/resolve.ts`)
+- **Collaboration** — `party/room.ts`, a Cloudflare Durable Object for each room, with WebSocket synchronization and persistent board storage
 - **Database** — [Upstash Redis](https://upstash.com) (REST API), shared with museum seed data
-- **Proxy** — `worker.js`, a Cloudflare Worker that routes `curatewith.art` to the PartyKit deployment
+
+The app runs on your own Cloudflare account. Hosted PartyKit is no longer required; `party/server.ts` and `partykit.json` are legacy files and are not used by the Worker deployment.
 
 ## Museum data
 
@@ -31,12 +33,25 @@ UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-nga.mj
 
 ## Deploy
 
-```bash
-# PartyKit server
-npx partykit deploy
+Install dependencies, then configure the two Redis secrets on the Cloudflare Worker if they are not already set:
 
-# Cloudflare proxy worker
-npx wrangler deploy
+```bash
+npm ci
+npx wrangler secret put UPSTASH_REDIS_REST_URL
+npx wrangler secret put UPSTASH_REDIS_REST_TOKEN
 ```
 
-Required env vars (set via `npx partykit env add KEY`): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
+Deploy the Worker, including its `CurateRoom` Durable Object binding and migrations:
+
+```bash
+npm run deploy
+```
+
+`wrangler.toml` configures the `curatewith.art/*` route. To check the production bundle without deploying, run `npm run deploy -- --dry-run`.
+
+GitHub Actions deploys the Worker on pushes to `main` and manual workflow runs. Configure these GitHub repository secrets:
+
+- `CLOUDFLARE_ACCOUNT_ID` — the account hosting the Worker and Durable Objects
+- `CLOUDFLARE_API_TOKEN` — a token with Worker deployment and route permissions for `curatewith.art`
+
+The Redis values are Worker secrets, configured separately with the commands above. `PARTYKIT_TOKEN` is no longer used.
