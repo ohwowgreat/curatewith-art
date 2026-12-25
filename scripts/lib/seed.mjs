@@ -72,6 +72,48 @@ export function fetchJson(url, options) {
   return fetchWithRetry(url, { ...options, read: (res) => res.json() });
 }
 
+/** Yield each row of a CSV as an object. Quoted fields may contain commas and newlines. */
+export async function* streamCSV(url) {
+  const res = await fetchWithRetry(url, { timeoutMs: 600_000 });
+  if (!res) throw new Error(`${url} was not found`);
+
+  let headers = null;
+  let row = [];
+  let field = "";
+  let quoted = false;
+  let quoteEnded = false; // the previous character closed a quote, or was half of ""
+
+  for await (const text of res.body.pipeThrough(new TextDecoderStream())) {
+    for (const ch of text) {
+      if (quoted) {
+        if (ch === '"') { quoted = false; quoteEnded = true; }
+        else field += ch;
+        continue;
+      }
+      if (ch === '"') {
+        if (quoteEnded) field += '"';
+        quoted = true;
+      } else if (ch === ",") {
+        row.push(field);
+        field = "";
+      } else if (ch === "\n") {
+        row.push(field);
+        if (!headers) headers = row.map((h) => h.trim());
+        else if (row.length > 1) yield toObject(headers, row);
+        row = [];
+        field = "";
+      } else if (ch !== "\r") {
+        field += ch;
+      }
+      quoteEnded = false;
+    }
+  }
+  if (quoted) throw new Error(`${url} ended in the middle of a row`);
+  if (row.length) yield toObject(headers, [...row, field]);
+}
+
+const toObject = (headers, row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ""]));
+
 /**
  * Send commands to Upstash. Its endpoints answer 200 even when individual commands
  * fail (out of storage, over quota), so every result has to be checked.
