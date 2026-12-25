@@ -651,6 +651,9 @@ body {
   <p class="tagline" id="gallery-tagline"></p>
   <div class="grid" id="main-grid"></div>
   <div class="loader-wrap" id="main-loader"><div class="spinner"></div></div>
+  <div class="loader-wrap" id="main-error" style="display:none">
+    <button class="btn-ghost" onclick="retryGallery()">Couldn't load artworks. Try again</button>
+  </div>
 </div>
 
 <!-- Explore -->
@@ -683,6 +686,7 @@ body {
     <div class="grid" id="search-grid"></div>
     <div class="loader-wrap" id="search-loader" style="display:none"><div class="spinner"></div></div>
     <p id="search-empty" style="display:none;font-size:14px;color:#bbb;padding:2rem 0">No results found for that term.</p>
+    <p id="search-error" style="display:none;font-size:14px;color:#888;padding:2rem 0">Search isn't working right now. Please try again in a moment.</p>
   </div>
 </div>
 
@@ -746,6 +750,7 @@ body {
     <div class="picker-body">
       <div class="picker-grid" id="picker-grid"></div>
       <div class="picker-loader" id="picker-loader" style="display:none"><div class="spinner"></div></div>
+      <p id="picker-error" style="display:none;font-size:14px;color:#888;padding:1rem 0">Couldn't load artworks. Please try again in a moment.</p>
     </div>
     <div class="picker-footer">
       <button class="btn-ghost" onclick="loadMorePicker()">load more</button>
@@ -814,6 +819,7 @@ let currentMuseum  = "all";
 let searchMuseum   = "all";
 let galleryLoading = false;
 let galleryDone    = false;
+let galleryFailed  = false;
 let artPool        = [];
 
 // ---- API ----
@@ -822,14 +828,18 @@ function apiBase() {
   return `${proto}://${PARTYKIT_HOST}/parties/${PARTY_NAME}/${ROOM_ID}`;
 }
 
-async function fetchRandom(n) {
-  const res = await fetch(`${apiBase()}?random=${n}&museum=${currentMuseum}`);
+async function fetchArtworks(query) {
+  const res = await fetch(`${apiBase()}?${query}`);
+  if (!res.ok) throw new Error(`API responded ${res.status}`);
   return (await res.json()).artworks || [];
 }
 
-async function fetchSearch(q) {
-  const res = await fetch(`${apiBase()}?search=${encodeURIComponent(q.toLowerCase())}&museum=${searchMuseum}`);
-  return (await res.json()).artworks || [];
+function fetchRandom(n) {
+  return fetchArtworks(`random=${n}&museum=${currentMuseum}`);
+}
+
+function fetchSearch(q) {
+  return fetchArtworks(`search=${encodeURIComponent(q.toLowerCase())}&museum=${searchMuseum}`);
 }
 
 // ---- Museum switching ----
@@ -851,6 +861,7 @@ function switchMuseum(museum) {
   artPool = [];
   galleryLoading = false;
   galleryDone = false;
+  setGalleryFailed(false);
   document.getElementById("main-grid").innerHTML = "";
   document.getElementById("search-grid").innerHTML = "";
   loadGalleryPage();
@@ -936,8 +947,19 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---- Gallery infinite scroll ----
+function setGalleryFailed(failed) {
+  galleryFailed = failed;
+  document.getElementById("main-error").style.display = failed ? "flex" : "none";
+}
+
+function retryGallery() {
+  setGalleryFailed(false);
+  loadGalleryPage();
+}
+
 async function loadGalleryPage() {
-  if (galleryLoading || galleryDone) return;
+  // After a failure, wait for the retry button rather than re-requesting on every scroll.
+  if (galleryLoading || galleryDone || galleryFailed) return;
   galleryLoading = true;
   document.getElementById("main-loader").style.display = "flex";
 
@@ -952,10 +974,11 @@ async function loadGalleryPage() {
     });
   } catch (err) {
     console.error("Gallery load error:", err);
+    setGalleryFailed(true);
+  } finally {
+    galleryLoading = false;
+    document.getElementById("main-loader").style.display = "none";
   }
-
-  galleryLoading = false;
-  document.getElementById("main-loader").style.display = "none";
 }
 
 window.addEventListener("scroll", () => {
@@ -984,9 +1007,11 @@ async function doSearch() {
   const grid   = document.getElementById("search-grid");
   const loader = document.getElementById("search-loader");
   const empty  = document.getElementById("search-empty");
+  const failed = document.getElementById("search-error");
 
   grid.innerHTML = "";
   empty.style.display = "none";
+  failed.style.display = "none";
   loader.style.display = "flex";
 
   try {
@@ -1002,7 +1027,7 @@ async function doSearch() {
     }
   } catch (err) {
     console.error("Search error:", err);
-    empty.style.display = "block";
+    failed.style.display = "block";
   }
 
   loader.style.display = "none";
@@ -1028,11 +1053,16 @@ document.addEventListener("DOMContentLoaded", () => {
 // ---- Curate: dynamic slots ----
 let curationSlots = [null, null, null, null];
 let pendingSlotIndex = null;
+const MAX_SLOTS = 50; // keep in step with MAX_SLOTS in party/room.ts
 
+function sendToRoom(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+// Replaces the whole board, so only for whole-board actions (shuffle, clear).
+// Anything touching one slot sends just that slot, or it would undo other people's edits.
 function broadcastSlots() {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "update_slots", slots: curationSlots }));
-  }
+  sendToRoom({ type: "update_slots", slots: curationSlots });
 }
 
 function renderCurateGrid() {
@@ -1041,6 +1071,7 @@ function renderCurateGrid() {
   curationSlots.forEach((artwork, i) => {
     grid.appendChild(makeSlotEl(artwork, i));
   });
+  if (curationSlots.length >= MAX_SLOTS) return;
   // Add slot button at the end
   const addBtn = document.createElement("div");
   addBtn.className = "curate-add-slot";
@@ -1048,7 +1079,7 @@ function renderCurateGrid() {
   addBtn.onclick = () => {
     curationSlots.push(null);
     renderCurateGrid();
-    broadcastSlots();
+    sendToRoom({ type: "add_slot" });
   };
   grid.appendChild(addBtn);
 }
@@ -1069,7 +1100,7 @@ function makeSlotEl(artwork, i) {
     e.stopPropagation();
     curationSlots.splice(i, 1);
     renderCurateGrid();
-    broadcastSlots();
+    sendToRoom({ type: "remove_slot", slot: i, id: artwork ? artwork.id : null });
   };
   slot.appendChild(removeBtn);
 
@@ -1099,7 +1130,14 @@ function makeSlotEl(artwork, i) {
 }
 
 async function shuffleAll() {
-  const fresh = await fetchRandom(curationSlots.length);
+  let fresh;
+  try {
+    fresh = await fetchRandom(curationSlots.length);
+  } catch (err) {
+    console.error("Shuffle error:", err);
+    alert("Couldn't load artworks. Please try again in a moment.");
+    return;
+  }
   fresh.forEach((a, i) => { if (i < curationSlots.length) curationSlots[i] = a; });
   renderCurateGrid();
   broadcastSlots();
@@ -1140,6 +1178,7 @@ async function loadPickerRandom() {
     renderPickerGrid(pickerPool);
   } catch (err) {
     console.error("Picker load error:", err);
+    showPickerError();
   }
   setPickerLoading(false);
 }
@@ -1154,6 +1193,7 @@ async function loadMorePicker() {
     renderPickerGrid(pickerPool);
   } catch (err) {
     console.error("Picker load more error:", err);
+    showPickerError();
   }
   setPickerLoading(false);
 }
@@ -1180,12 +1220,17 @@ function selectPickerArtwork(artwork) {
   curationSlots[pendingSlotIndex] = artwork;
   artPool.push(artwork);
   renderCurateGrid();
-  broadcastSlots();
+  sendToRoom({ type: "set_slot", slot: pendingSlotIndex, artwork });
   closePicker();
 }
 
 function setPickerLoading(on) {
   document.getElementById("picker-loader").style.display = on ? "flex" : "none";
+  if (on) document.getElementById("picker-error").style.display = "none";
+}
+
+function showPickerError() {
+  document.getElementById("picker-error").style.display = "block";
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1199,7 +1244,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const artworks = await fetchSearch(q);
       pickerPool = artworks.filter(a => a.thumbnailUrl);
       renderPickerGrid(pickerPool);
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      console.error("Picker search error:", err);
+      renderPickerGrid([]);
+      showPickerError();
+    }
     setPickerLoading(false);
   });
 });
@@ -1245,6 +1294,12 @@ function connectWS() {
       if (JSON.stringify(slots) !== JSON.stringify(curationSlots)) {
         curationSlots = slots;
         renderCurateGrid();
+      }
+      // Someone else deleted a slot while our picker was open: follow the slot we were
+      // choosing for to its new position, or give up if it was the one deleted.
+      if (msg.removed !== undefined && pendingSlotIndex !== null) {
+        if (msg.removed === pendingSlotIndex) closePicker();
+        else if (msg.removed < pendingSlotIndex) pendingSlotIndex--;
       }
     }
 
