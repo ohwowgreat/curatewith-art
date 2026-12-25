@@ -32,11 +32,9 @@ UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-nga.mj
 ## Deploy
 
 ```bash
-# PartyKit server
-npx partykit deploy
-
-# Cloudflare proxy worker
 npx wrangler deploy
 ```
 
-Required env vars (set via `npx partykit env add KEY`): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
+This deploys everything: the page, the API and the shared board all run in the one Cloudflare Worker. Pushing to `main` does the same through GitHub Actions.
+
+Required secrets (set via `npx wrangler secret put KEY`): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
