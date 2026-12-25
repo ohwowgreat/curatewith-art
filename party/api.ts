@@ -16,6 +16,7 @@ import {
   type Artwork,
 } from "./redis";
 import { CORS } from "./resolve";
+import { queryTerms } from "./search-terms.mjs";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: CORS });
@@ -122,8 +123,7 @@ export async function handleApi(
   // GET ?search=Q[&offset=N]
   // `next` in the response is the offset of the following batch, or null at the end.
   if (params.has("search")) {
-    const q = params.get("search")!.toLowerCase();
-    const words = q.split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_WORDS);
+    const words = queryTerms(params.get("search")).slice(0, MAX_SEARCH_WORDS);
     if (words.length === 0) return json({ artworks: [], next: null });
     const prefixes = isAll ? ALL_MUSEUMS : [prefix];
     const limitPerMuseum = isAll ? 6 : 30;

@@ -19,7 +19,7 @@ Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 
 ## Museum data
 
-All collections are open-access. Seed scripts in `scripts/` pull from each museum's public API and write into Redis.
+All collections are open-access. Seed scripts in `scripts/` pull from each museum's public API or data files and write into Redis.
 
 ```bash
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-moma.mjs
@@ -28,6 +28,12 @@ UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-aic.mj
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-cma.mjs
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-nga.mjs
 ```
+
+Add `--dry-run` to download and report without writing anything; it needs no Redis credentials. Each run prints roughly how many Redis commands and how much storage it needs, so check that against your Upstash plan first.
+
+The site stays up while a script runs: new data is written alongside the old, swapped in, and only then are old records removed. A script changes nothing if the download is incomplete, or if the collection would shrink by more than 20% (`--force` overrides that).
+
+Most take a few minutes. Chicago takes about half an hour because of its rate limit. The Met takes two to three hours, since its API serves one object at a time; if it stops, run it again and it carries on where it left off.
 
 ## Deploy
 

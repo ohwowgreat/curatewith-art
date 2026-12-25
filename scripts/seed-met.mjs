@@ -1,72 +1,31 @@
 #!/usr/bin/env node
 /**
- * seed-met.mjs
+ * Seeds the Met Museum's public domain works from its Collection API (no key).
  *
- * Seeds the Met Museum's public domain collection into Upstash Redis.
+ * The API serves one object per request, so this takes a few hours. Progress is saved
+ * in .seed-cache/ for a week; if it stops, run it again to carry on where it left off.
+ * Delete that folder to download everything afresh.
  *
- * Data model (prefix: met):
- *   met:ids                   -> Redis List of artwork IDs
- *   met:artwork:<id>          -> Redis Hash of artwork fields
- *   met:search:<term>         -> Redis Set of IDs matching that term
- *
- * Usage:
+ * Usage (add --dry-run to try it without writing; see lib/seed.mjs):
  *   UPSTASH_REDIS_REST_URL=https://... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-met.mjs
  */
 
-const REDIS_URL   = process.env.UPSTASH_REDIS_REST_URL;
-const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
-const MET_API     = "https://collectionapi.metmuseum.org/public/collection/v1";
-const PREFIX      = "met";
-const CONCURRENCY = 25;
-const BATCH_SIZE  = 100;
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { chunk, fetchJson, seed, sleep } from "./lib/seed.mjs";
 
-if (!REDIS_URL || !REDIS_TOKEN) {
-  console.error("Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN env vars.");
-  process.exit(1);
-}
-
-async function redisPipeline(commands) {
-  const res = await fetch(`${REDIS_URL}/pipeline`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${REDIS_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(commands),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`Redis pipeline error ${res.status}: ${t}`);
-  }
-  return res.json();
-}
-
-async function fetchWithRetry(url, retries = 3) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      const res = await fetch(url);
-      if (res.status === 429 || res.status >= 500) {
-        await new Promise(r => setTimeout(r, 1000 * (i + 1)));
-        continue;
-      }
-      if (!res.ok) return null;
-      return res.json();
-    } catch {
-      if (i === retries - 1) return null;
-      await new Promise(r => setTimeout(r, 500 * (i + 1)));
-    }
-  }
-  return null;
-}
-
-function chunk(arr, size) {
-  const out = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
-}
+const MET_API      = "https://collectionapi.metmuseum.org/public/collection/v1";
+const CONCURRENCY  = 25;
+const BATCH_MS     = 400;   // about 60 requests a second; the Met asks for at most 80
+const MAX_FAILURES = 0.005; // share of objects that may fail before refusing to publish
+const CACHE_DIR    = new URL("../.seed-cache/", import.meta.url);
+const CACHE        = new URL("met.jsonl", CACHE_DIR);
+const CACHE_DAYS   = 7;
 
 function normalize(raw) {
   if (!raw || !raw.objectID) return null;
+  // The ID list covers the whole collection. party/plates.ts treats every Met work in
+  // the index as cleared for reuse, so in-copyright ones must be dropped here.
+  if (raw.isPublicDomain !== true) return null;
   const thumbnailUrl = raw.primaryImageSmall || raw.primaryImage || "";
   if (!thumbnailUrl) return null; // skip artworks without images
 
@@ -86,128 +45,71 @@ function normalize(raw) {
     dimensions, classification, department, url, thumbnailUrl };
 }
 
-function searchTerms(artwork) {
-  const terms = new Set();
-  artwork.artist.toLowerCase().split(/[\s,]+/).forEach(w => {
-    if (w.length > 2) terms.add(w);
-  });
-  if (artwork.department) {
-    artwork.department.toLowerCase().split(/[\s&]+/).forEach(w => {
-      if (w.length > 2) terms.add(w);
-    });
+/** Objects already downloaded by an earlier run: id -> artwork, or null if unusable. */
+function loadCache() {
+  const seen = new Map();
+  mkdirSync(CACHE_DIR, { recursive: true });
+  if (!existsSync(CACHE)) return seen;
+  if (Date.now() - statSync(CACHE).birthtimeMs > CACHE_DAYS * 86_400_000) {
+    writeFileSync(CACHE, "");
+    return seen;
   }
-  const firstWord = artwork.title.toLowerCase().split(/\s+/)[0];
-  if (firstWord && firstWord.length > 3) terms.add(firstWord);
-  return [...terms];
+  for (const line of readFileSync(CACHE, "utf8").split("\n")) {
+    try {
+      const { id, art } = JSON.parse(line);
+      seen.set(id, art);
+    } catch {
+      // Blank, or cut short when the last run stopped. It is simply downloaded again.
+    }
+  }
+  // A cut-short line has no newline, so don't let the next record join onto it.
+  appendFileSync(CACHE, "\n");
+  return seen;
 }
 
-async function processConcurrent(items, fn, concurrency) {
-  const results = [];
-  for (let i = 0; i < items.length; i += concurrency) {
-    const batch = items.slice(i, i + concurrency);
-    const batchResults = await Promise.all(batch.map(fn));
-    results.push(...batchResults);
-  }
-  return results;
-}
-
-async function main() {
-  console.log("Fetching public domain object IDs from Met Museum API...");
-  const idsData = await fetchWithRetry(`${MET_API}/objects?isPublicDomain=true`);
-  if (!idsData || !idsData.objectIDs) {
-    console.error("Failed to fetch object IDs.");
-    process.exit(1);
-  }
-
-  const allIds = idsData.objectIDs;
-  console.log(`Got ${allIds.length} public domain object IDs. Fetching details...`);
-
-  // Clear old data
-  console.log(`Flushing old ${PREFIX}:ids list...`);
-  await redisPipeline([["del", `${PREFIX}:ids`]]);
-
-  const artworks = [];
-  let fetched = 0;
-  let skipped = 0;
-
-  const idChunks = chunk(allIds, CONCURRENCY);
-  for (const idBatch of idChunks) {
-    const results = await Promise.all(
-      idBatch.map(id => fetchWithRetry(`${MET_API}/objects/${id}`))
+/** Download objects into `seen`, returning the IDs that failed. */
+async function download(ids, seen) {
+  const failed = [];
+  for (const [i, batch] of chunk(ids, CONCURRENCY).entries()) {
+    const pace = sleep(BATCH_MS);
+    const results = await Promise.allSettled(
+      batch.map((id) => fetchJson(`${MET_API}/objects/${id}`))
     );
-
-    for (const raw of results) {
-      fetched++;
-      const art = normalize(raw);
-      if (art) {
-        artworks.push(art);
-      } else {
-        skipped++;
-      }
+    let lines = "";
+    results.forEach((r, j) => {
+      if (r.status === "rejected") return failed.push(batch[j]);
+      const art = normalize(r.value);
+      seen.set(batch[j], art);
+      lines += JSON.stringify({ id: batch[j], art }) + "\n";
+    });
+    appendFileSync(CACHE, lines);
+    if (!lines && batch.length === CONCURRENCY) {
+      throw new Error(`the Met API is refusing requests (${results[0].reason.message}). ` +
+        "Progress is saved: wait a while, then run this again.");
     }
-
-    if (fetched % 500 === 0) {
-      console.log(`  fetched ${fetched} / ${allIds.length} — ${artworks.length} with images`);
-    }
+    if (i % 200 === 0) console.log(`  ${i * CONCURRENCY + batch.length} / ${ids.length}`);
+    await pace;
   }
-
-  console.log(`\nFetched ${fetched} objects, ${artworks.length} have images, ${skipped} skipped.`);
-  console.log("Writing to Redis...");
-
-  const batches = chunk(artworks, BATCH_SIZE);
-  let done = 0;
-
-  for (const batch of batches) {
-    const commands = [];
-    for (const art of batch) {
-      commands.push([
-        "hset",
-        `${PREFIX}:artwork:${art.id}`,
-        "id",             art.id,
-        "title",          art.title,
-        "artist",         art.artist,
-        "artistBio",      art.artistBio,
-        "nationality",    art.nationality,
-        "date",           art.date,
-        "medium",         art.medium,
-        "dimensions",     art.dimensions,
-        "classification", art.classification,
-        "department",     art.department,
-        "url",            art.url,
-        "thumbnailUrl",   art.thumbnailUrl,
-      ]);
-      commands.push(["rpush", `${PREFIX}:ids`, art.id]);
-    }
-    await redisPipeline(commands);
-    done += batch.length;
-    if (done % 1000 === 0) console.log(`  ${done} / ${artworks.length} written`);
-  }
-
-  console.log("Building search index...");
-  const searchMap = new Map();
-  for (const art of artworks) {
-    for (const term of searchTerms(art)) {
-      if (!searchMap.has(term)) searchMap.set(term, []);
-      searchMap.get(term).push(art.id);
-    }
-  }
-
-  console.log(`  ${searchMap.size} search terms. Writing...`);
-  const termBatches = chunk([...searchMap.entries()], 50);
-  for (const batch of termBatches) {
-    const commands = [];
-    for (const [term, ids] of batch) {
-      if (ids.length < 2) continue;
-      commands.push(["sadd", `${PREFIX}:search:${term}`, ...ids.slice(0, 200)]);
-    }
-    if (commands.length) await redisPipeline(commands);
-  }
-
-  console.log("Seed complete.");
-  const total = await (await fetch(`${REDIS_URL}/llen/${PREFIX}:ids`, {
-    headers: { Authorization: `Bearer ${REDIS_TOKEN}` },
-  })).json();
-  console.log(`${PREFIX}:ids list length: ${total.result}`);
+  return failed;
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+seed("met", async () => {
+  const list = await fetchJson(`${MET_API}/objects`);
+  if (!list?.objectIDs?.length) throw new Error("the Met API returned no object IDs");
+  const ids = list.objectIDs;
+
+  const seen = loadCache();
+  const todo = ids.filter((id) => !seen.has(id));
+  console.log(`${ids.length} objects, ${ids.length - todo.length} already downloaded.`);
+
+  let failed = await download(todo, seen);
+  if (failed.length) {
+    console.log(`Retrying ${failed.length} that failed...`);
+    failed = await download(failed, seen);
+  }
+  if (failed.length > ids.length * MAX_FAILURES) {
+    throw new Error(`${failed.length} objects could not be downloaded. Progress is saved: run this again.`);
+  }
+  if (failed.length) console.log(`Skipping ${failed.length} objects that could not be downloaded.`);
+  return ids.map((id) => seen.get(id)).filter(Boolean);
+});

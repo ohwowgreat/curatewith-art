@@ -5,3 +5,4 @@ node_modules/
 *.local
 .claude/
 .wrangler/
+.seed-cache/
