@@ -204,11 +204,22 @@ export class CurateRoom {
     }
   }
 
-  webSocketClose(_ws: WebSocket) {
-    this.broadcast({ type: "users", users: this.users() });
+  webSocketClose(ws: WebSocket) {
+    this.leave(ws);
   }
 
-  webSocketError(_ws: WebSocket) {
+  webSocketError(ws: WebSocket) {
+    this.leave(ws);
+  }
+
+  /** The departing socket is still listed by getWebSockets() here, so drop it explicitly. */
+  leave(ws: WebSocket) {
+    ws.serializeAttachment(null);
+    try {
+      ws.close(1000);
+    } catch {
+      // Already fully closed.
+    }
     this.broadcast({ type: "users", users: this.users() });
   }
 }

@@ -187,7 +187,6 @@ body {
 
 .site-footer a { color: #bbb; text-decoration: none; }
 .site-footer a:hover { color: #666; }
-.footer-dot { margin: 0 0.5rem; }
 
 /* Modal */
 .modal-backdrop {
@@ -571,6 +570,7 @@ body {
 }
 
 .btn-ghost:hover { background: rgba(0,0,0,0.04); }
+.btn-ghost:disabled { opacity: 0.4; cursor: default; }
 
 .user-list {
   display: flex;
@@ -718,10 +718,6 @@ body {
 
 <footer class="site-footer">
   <span id="footer-source"></span>
-  <span class="footer-dot">·</span>
-  <a href="#">Privacy</a>
-  <span class="footer-dot">·</span>
-  <a href="#">Terms</a>
 </footer>
 
 <!-- Modal -->
@@ -750,10 +746,10 @@ body {
     <div class="picker-body">
       <div class="picker-grid" id="picker-grid"></div>
       <div class="picker-loader" id="picker-loader" style="display:none"><div class="spinner"></div></div>
-      <p id="picker-error" style="display:none;font-size:14px;color:#888;padding:1rem 0">Couldn't load artworks. Please try again in a moment.</p>
+      <p id="picker-message" style="display:none;font-size:14px;color:#888;padding:1rem 0"></p>
     </div>
     <div class="picker-footer">
-      <button class="btn-ghost" onclick="loadMorePicker()">load more</button>
+      <button class="btn-ghost" id="picker-more-btn" onclick="loadMorePicker()">load more</button>
       <button class="btn-ghost" id="picker-random-btn" onclick="loadPickerRandom()">shuffle</button>
     </div>
   </div>
@@ -814,12 +810,22 @@ function getRoomId() {
 
 const ROOM_ID = getRoomId();
 
+// The room is fixed for the life of the page. Following another room's link in this tab
+// only changes the hash, so reload into it; if the hash is lost, put ours back.
+window.addEventListener("hashchange", () => {
+  const id = location.hash.slice(1);
+  if (!id) history.replaceState(null, "", "#" + ROOM_ID);
+  else if (id !== ROOM_ID) location.reload();
+});
+
 // ---- State ----
 let currentMuseum  = "all";
 let searchMuseum   = "all";
 let galleryLoading = false;
 let galleryDone    = false;
 let galleryFailed  = false;
+let galleryRequest = 0; // bumped on museum switch, so older responses are ignored
+let searchRequest  = 0; // bumped per search, likewise
 let artPool        = [];
 
 // ---- API ----
@@ -828,18 +834,20 @@ function apiBase() {
   return `${proto}://${PARTYKIT_HOST}/parties/${PARTY_NAME}/${ROOM_ID}`;
 }
 
-async function fetchArtworks(query) {
-  const res = await fetch(`${apiBase()}?${query}`);
+// images=1: works without an image can't be shown here, so don't ask for them.
+async function fetchApi(query) {
+  const res = await fetch(`${apiBase()}?${query}&images=1`);
   if (!res.ok) throw new Error(`API responded ${res.status}`);
-  return (await res.json()).artworks || [];
+  const data = await res.json();
+  return { artworks: data.artworks || [], next: data.next ?? null };
 }
 
-function fetchRandom(n) {
-  return fetchArtworks(`random=${n}&museum=${currentMuseum}`);
+async function fetchRandom(n) {
+  return (await fetchApi(`random=${n}&museum=${currentMuseum}`)).artworks;
 }
 
-function fetchSearch(q) {
-  return fetchArtworks(`search=${encodeURIComponent(q.toLowerCase())}&museum=${searchMuseum}`);
+function fetchSearch(q, offset = 0) {
+  return fetchApi(`search=${encodeURIComponent(q.toLowerCase())}&museum=${searchMuseum}&offset=${offset}`);
 }
 
 // ---- Museum switching ----
@@ -859,6 +867,7 @@ function switchMuseum(museum) {
 
   // Reset and reload gallery
   artPool = [];
+  galleryRequest++;
   galleryLoading = false;
   galleryDone = false;
   setGalleryFailed(false);
@@ -961,10 +970,12 @@ async function loadGalleryPage() {
   // After a failure, wait for the retry button rather than re-requesting on every scroll.
   if (galleryLoading || galleryDone || galleryFailed) return;
   galleryLoading = true;
+  const request = galleryRequest;
   document.getElementById("main-loader").style.display = "flex";
 
   try {
     const artworks = await fetchRandom(24);
+    if (request !== galleryRequest) return;
     if (!artworks.length) { galleryDone = true; return; }
     const grid = document.getElementById("main-grid");
     artworks.forEach((a) => {
@@ -973,11 +984,15 @@ async function loadGalleryPage() {
       if (card) grid.appendChild(card);
     });
   } catch (err) {
+    if (request !== galleryRequest) return;
     console.error("Gallery load error:", err);
     setGalleryFailed(true);
   } finally {
-    galleryLoading = false;
-    document.getElementById("main-loader").style.display = "none";
+    // After a museum switch these belong to the newer request.
+    if (request === galleryRequest) {
+      galleryLoading = false;
+      document.getElementById("main-loader").style.display = "none";
+    }
   }
 }
 
@@ -1008,6 +1023,7 @@ async function doSearch() {
   const loader = document.getElementById("search-loader");
   const empty  = document.getElementById("search-empty");
   const failed = document.getElementById("search-error");
+  const request = ++searchRequest;
 
   grid.innerHTML = "";
   empty.style.display = "none";
@@ -1015,7 +1031,8 @@ async function doSearch() {
   loader.style.display = "flex";
 
   try {
-    const artworks = await fetchSearch(q);
+    const { artworks } = await fetchSearch(q);
+    if (request !== searchRequest) return;
     if (artworks.length) {
       artworks.forEach((a) => {
         artPool.push(a);
@@ -1026,6 +1043,7 @@ async function doSearch() {
       empty.style.display = "block";
     }
   } catch (err) {
+    if (request !== searchRequest) return;
     console.error("Search error:", err);
     failed.style.display = "block";
   }
@@ -1150,12 +1168,15 @@ function clearAll() {
 }
 
 // ---- Artwork picker ----
-let pickerPool = [];
+let pickerPool    = [];
+let pickerQuery   = "";   // what pickerPool holds: a search, or "" for random works
+let pickerNext    = null; // offset of the next batch of search results, null at the end
+let pickerRequest = 0;    // bumped per request, so a superseded response is ignored
 
 async function openPicker(slotIndex) {
   pendingSlotIndex = slotIndex;
   document.getElementById("picker").classList.add("open");
-  document.getElementById("picker-search-input").value = "";
+  document.getElementById("picker-search-input").value = pickerQuery;
   if (pickerPool.length === 0) await loadPickerRandom();
   else renderPickerGrid(pickerPool);
 }
@@ -1169,31 +1190,38 @@ function handlePickerClick(e) {
   if (e.target === document.getElementById("picker")) closePicker();
 }
 
-async function loadPickerRandom() {
-  setPickerLoading(true);
-  pickerPool = [];
-  try {
-    const artworks = await fetchRandom(24);
-    pickerPool = artworks.filter(a => a.thumbnailUrl);
-    renderPickerGrid(pickerPool);
-  } catch (err) {
-    console.error("Picker load error:", err);
-    showPickerError();
-  }
-  setPickerLoading(false);
+function loadPickerRandom() {
+  document.getElementById("picker-search-input").value = "";
+  return loadPicker("");
 }
 
-async function loadMorePicker() {
+function loadMorePicker() {
   const q = document.getElementById("picker-search-input").value.trim();
+  return loadPicker(q, q === pickerQuery);
+}
+
+async function loadPicker(q, append = false) {
+  const request = ++pickerRequest;
+  if (!append) {
+    pickerPool = [];
+    pickerQuery = q;
+    pickerNext = null;
+    renderPickerGrid(pickerPool);
+  }
   setPickerLoading(true);
   try {
-    const artworks = q ? await fetchSearch(q) : await fetchRandom(24);
-    const fresh = artworks.filter(a => a.thumbnailUrl);
-    pickerPool.push(...fresh);
+    const { artworks, next } = q
+      ? await fetchSearch(q, append ? pickerNext : 0)
+      : { artworks: await fetchRandom(24), next: null };
+    if (request !== pickerRequest) return;
+    pickerPool.push(...artworks.filter(a => a.thumbnailUrl));
+    pickerNext = next;
     renderPickerGrid(pickerPool);
+    if (!pickerPool.length) showPickerMessage("No results found for that term.");
   } catch (err) {
-    console.error("Picker load more error:", err);
-    showPickerError();
+    if (request !== pickerRequest) return;
+    console.error("Picker load error:", err);
+    showPickerMessage("Couldn't load artworks. Please try again in a moment.");
   }
   setPickerLoading(false);
 }
@@ -1226,30 +1254,29 @@ function selectPickerArtwork(artwork) {
 
 function setPickerLoading(on) {
   document.getElementById("picker-loader").style.display = on ? "flex" : "none";
-  if (on) document.getElementById("picker-error").style.display = "none";
+  // Random works never run out; a search does.
+  document.getElementById("picker-more-btn").disabled =
+    on || (pickerQuery !== "" && pickerPool.length > 0 && pickerNext === null);
+  if (on) document.getElementById("picker-message").style.display = "none";
 }
 
-function showPickerError() {
-  document.getElementById("picker-error").style.display = "block";
+function showPickerMessage(text) {
+  const el = document.getElementById("picker-message");
+  el.textContent = text;
+  el.style.display = "block";
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("picker-search-input").addEventListener("keydown", async (e) => {
-    if (e.key !== "Enter") return;
-    const q = e.target.value.trim();
-    if (!q) return;
-    setPickerLoading(true);
-    pickerPool = [];
-    try {
-      const artworks = await fetchSearch(q);
-      pickerPool = artworks.filter(a => a.thumbnailUrl);
-      renderPickerGrid(pickerPool);
-    } catch (err) {
-      console.error("Picker search error:", err);
-      renderPickerGrid([]);
-      showPickerError();
+  const input = document.getElementById("picker-search-input");
+  input.addEventListener("keydown", (e) => {
+    const q = input.value.trim();
+    if (e.key === "Enter" && q) loadPicker(q);
+  });
+  // Typing something new makes "load more" start that search, so it is available again.
+  input.addEventListener("input", () => {
+    if (input.value.trim() !== pickerQuery) {
+      document.getElementById("picker-more-btn").disabled = false;
     }
-    setPickerLoading(false);
   });
 });
 

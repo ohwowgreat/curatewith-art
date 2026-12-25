@@ -13,6 +13,7 @@ import {
   fetchArtworkPairs,
   SINGLE_MUSEUMS,
   ALL_MUSEUMS,
+  type Artwork,
 } from "./redis";
 import { CORS } from "./resolve";
 
@@ -23,16 +24,23 @@ const json = (body: unknown, status = 200) =>
 const MAX_ARTWORKS = 100;
 const MAX_PAGE = 1_000_000;
 const MAX_SEARCH_WORDS = 10;
+const MAX_SEARCH_OFFSET = 1000;
+const MAX_SEARCH_ROUNDS = 5;
+
+// About 40% of MoMA's records have no image. Sample extra when the caller wants images.
+const IMAGE_OVERSAMPLE: Record<string, number> = { moma: 2 };
 
 /** Parse an integer parameter: fallback when absent or not a number, else clamped. */
-function intParam(raw: string | null, fallback: number, max: number): number {
+function intParam(raw: string | null, fallback: number, max: number, min = 1): number {
   const n = parseInt(raw ?? "", 10);
-  return Number.isNaN(n) ? fallback : Math.min(Math.max(n, 1), max);
+  return Number.isNaN(n) ? fallback : Math.min(Math.max(n, min), max);
 }
 
 /**
  * Dispatch ?random / ?page / ?search. Returns null when none of them is present,
  * so the caller can fall through to its own handling.
+ *
+ * ?random and ?search accept &images=1 to return only works that have an image.
  */
 export async function handleApi(
   params: URLSearchParams,
@@ -43,6 +51,7 @@ export async function handleApi(
   const museumParam = params.get("museum") ?? "";
   const isAll = museumParam === "all";
   const prefix = SINGLE_MUSEUMS.has(museumParam) ? museumParam : defaultPrefix;
+  const imagesOnly = params.get("images") === "1";
 
   // GET ?random=N
   if (params.has("random")) {
@@ -61,7 +70,8 @@ export async function handleApi(
     prefixes.forEach((p, i) => {
       const total = totals[i];
       if (!total) return;
-      const count = Math.min(perMuseum, total);
+      const sample = perMuseum * ((imagesOnly && IMAGE_OVERSAMPLE[p]) || 1);
+      const count = Math.min(sample, total);
       const indices = new Set<number>();
       while (indices.size < count) indices.add(Math.floor(Math.random() * total));
       [...indices].forEach((idx) => {
@@ -77,7 +87,19 @@ export async function handleApi(
       .map((r, i) => (r.result ? { prefix: indexPrefixes[i], id: r.result as string } : null))
       .filter(Boolean) as { prefix: string; id: string }[];
 
-    return json({ artworks: await fetchArtworkPairs(redisUrl, redisToken, pairs) });
+    const artworks = await fetchArtworkPairs(redisUrl, redisToken, pairs);
+    if (!imagesOnly) return json({ artworks });
+
+    // Trim the oversampling back to the requested number per museum.
+    const taken: Record<string, number> = {};
+    return json({
+      artworks: artworks.filter((a) => {
+        if (!a.thumbnailUrl) return false;
+        const m = a.museum ?? "";
+        taken[m] = (taken[m] ?? 0) + 1;
+        return taken[m] <= perMuseum;
+      }),
+    });
   }
 
   // GET ?page=N&limit=N  (single museum only)
@@ -97,11 +119,12 @@ export async function handleApi(
     return json({ artworks: await fetchArtworkPairs(redisUrl, redisToken, pairs) });
   }
 
-  // GET ?search=Q
+  // GET ?search=Q[&offset=N]
+  // `next` in the response is the offset of the following batch, or null at the end.
   if (params.has("search")) {
     const q = params.get("search")!.toLowerCase();
     const words = q.split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_WORDS);
-    if (words.length === 0) return json({ artworks: [] });
+    if (words.length === 0) return json({ artworks: [], next: null });
     const prefixes = isAll ? ALL_MUSEUMS : [prefix];
     const limitPerMuseum = isAll ? 6 : 30;
 
@@ -116,15 +139,27 @@ export async function handleApi(
       })
     );
 
-    const pairs: { prefix: string; id: string }[] = [];
-    idSets.forEach((ids, i) => {
-      if (!ids || ids.length === 0) return;
-      ids.slice(0, limitPerMuseum).forEach((id) => pairs.push({ prefix: prefixes[i], id }));
-    });
+    // Walk every museum's matches in step, one window at a time, so a single offset can
+    // resume all of them. With imagesOnly a window may come back thin, so keep going
+    // until there is at least half a batch to show.
+    const longest = Math.max(...idSets.map((ids) => ids?.length ?? 0));
+    const enough = imagesOnly ? (limitPerMuseum * prefixes.length) / 2 : 0;
+    const artworks: Artwork[] = [];
+    let offset = intParam(params.get("offset"), 0, MAX_SEARCH_OFFSET, 0);
 
-    if (pairs.length === 0) return json({ artworks: [] });
+    for (let round = 0; round < MAX_SEARCH_ROUNDS && offset < longest; round++) {
+      const pairs = idSets.flatMap((ids, i) =>
+        (ids ?? [])
+          .slice(offset, offset + limitPerMuseum)
+          .map((id) => ({ prefix: prefixes[i], id }))
+      );
+      const found = await fetchArtworkPairs(redisUrl, redisToken, pairs);
+      artworks.push(...(imagesOnly ? found.filter((a) => a.thumbnailUrl) : found));
+      offset += limitPerMuseum;
+      if (artworks.length >= enough) break;
+    }
 
-    return json({ artworks: await fetchArtworkPairs(redisUrl, redisToken, pairs) });
+    return json({ artworks, next: offset < longest ? offset : null });
   }
 
   return null;
