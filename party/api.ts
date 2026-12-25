@@ -19,6 +19,17 @@ import { CORS } from "./resolve";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: CORS });
 
+// Every artwork returned costs at least one Redis command, so request sizes are capped.
+const MAX_ARTWORKS = 100;
+const MAX_PAGE = 1_000_000;
+const MAX_SEARCH_WORDS = 10;
+
+/** Parse an integer parameter: fallback when absent or not a number, else clamped. */
+function intParam(raw: string | null, fallback: number, max: number): number {
+  const n = parseInt(raw ?? "", 10);
+  return Number.isNaN(n) ? fallback : Math.min(Math.max(n, 1), max);
+}
+
 /**
  * Dispatch ?random / ?page / ?search. Returns null when none of them is present,
  * so the caller can fall through to its own handling.
@@ -35,7 +46,7 @@ export async function handleApi(
 
   // GET ?random=N
   if (params.has("random")) {
-    const n = parseInt(params.get("random") ?? "4");
+    const n = intParam(params.get("random"), 4, MAX_ARTWORKS);
     const prefixes = isAll ? ALL_MUSEUMS : [prefix];
     const perMuseum = Math.max(1, Math.ceil(n / prefixes.length));
 
@@ -71,8 +82,8 @@ export async function handleApi(
 
   // GET ?page=N&limit=N  (single museum only)
   if (params.has("page")) {
-    const page = parseInt(params.get("page") ?? "1");
-    const limit = parseInt(params.get("limit") ?? "24");
+    const page = intParam(params.get("page"), 1, MAX_PAGE);
+    const limit = intParam(params.get("limit"), 24, MAX_ARTWORKS);
     const start = (page - 1) * limit;
     const end = start + limit - 1;
 
@@ -89,7 +100,8 @@ export async function handleApi(
   // GET ?search=Q
   if (params.has("search")) {
     const q = params.get("search")!.toLowerCase();
-    const words = q.split(/\s+/).filter(Boolean);
+    const words = q.split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_WORDS);
+    if (words.length === 0) return json({ artworks: [] });
     const prefixes = isAll ? ALL_MUSEUMS : [prefix];
     const limitPerMuseum = isAll ? 6 : 30;
 

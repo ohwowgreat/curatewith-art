@@ -11,7 +11,10 @@ export async function redisCmd(
   const res = await fetch(`${url}/${path}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const json = (await res.json()) as { result: unknown };
+  // Fail loudly: a bad token or an Upstash outage must not read as "no results".
+  if (!res.ok) throw new Error(`redis HTTP ${res.status}`);
+  const json = (await res.json()) as { result?: unknown; error?: string };
+  if (json.error) throw new Error(`redis: ${json.error}`);
   return json.result;
 }
 
@@ -25,7 +28,12 @@ export async function redisPipeline(
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(cmds),
   });
-  return res.json() as Promise<{ result: unknown }[]>;
+  if (!res.ok) throw new Error(`redis HTTP ${res.status}`);
+  const results = (await res.json()) as { result: unknown; error?: string }[];
+  // The pipeline endpoint answers 200 even when individual commands fail.
+  const failed = results.find((r) => r.error);
+  if (failed) throw new Error(`redis: ${failed.error}`);
+  return results;
 }
 
 export function flatToObj(arr: string[]): Record<string, string> {
