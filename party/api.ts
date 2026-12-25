@@ -138,6 +138,9 @@ export async function handleApi(
         return cmd as Promise<string[] | null>;
       })
     );
+    // Upstash returns set members in a different order each time. Paging by offset needs a
+    // fixed order, or batches repeat some works and skip others.
+    for (const ids of idSets) ids?.sort((a, b) => Number(a) - Number(b));
 
     // Walk every museum's matches in step, one window at a time, so a single offset can
     // resume all of them. With imagesOnly a window may come back thin, so keep going
