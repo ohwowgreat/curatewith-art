@@ -38,6 +38,12 @@ function intParam(raw: string | null, fallback: number, max: number, min = 1): n
 }
 
 /**
+ * Sort key giving a fixed order that scatters neighbouring IDs. In plain ID order, works
+ * from one series sit together, and a long run without images leaves a batch nearly empty.
+ */
+const spread = (id: string) => Math.imul(Number(id), 2654435761) >>> 0;
+
+/**
  * Dispatch ?random / ?page / ?search. Returns null when none of them is present,
  * so the caller can fall through to its own handling.
  *
@@ -140,7 +146,7 @@ export async function handleApi(
     );
     // Upstash returns set members in a different order each time. Paging by offset needs a
     // fixed order, or batches repeat some works and skip others.
-    for (const ids of idSets) ids?.sort((a, b) => Number(a) - Number(b));
+    for (const ids of idSets) ids?.sort((a, b) => spread(a) - spread(b));
 
     // Walk every museum's matches in step, one window at a time, so a single offset can
     // resume all of them. With imagesOnly a window may come back thin, so keep going
