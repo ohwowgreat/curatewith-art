@@ -33,7 +33,7 @@ Add `--dry-run` to download and report without writing anything; it needs no Red
 
 The site stays up while a script runs: new data is written alongside the old, swapped in, and only then are old records removed. A script changes nothing if the download is incomplete, or if the collection would shrink by more than 20% (`--force` overrides that).
 
-Most take a few minutes. Chicago takes about half an hour because of its rate limit. The Met takes two to three hours, since its API serves one object at a time; if it stops, run it again and it carries on where it left off.
+Most take a few minutes. Chicago takes about half an hour because of its rate limit. The Met takes four hours or more: its API serves one object at a time and blocks callers that go too fast, so the script goes gently and waits out any block. If it stops, run it again and it carries on where it left off.
 
 ## Deploy
 

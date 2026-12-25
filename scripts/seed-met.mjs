@@ -2,7 +2,8 @@
 /**
  * Seeds the Met Museum's public domain works from its Collection API (no key).
  *
- * The API serves one object per request, so this takes a few hours. Progress is saved
+ * The API serves one object per request and blocks callers it finds too eager, so this
+ * goes gently and takes around four hours, longer if it has to pause. Progress is saved
  * in .seed-cache/ for a week; if it stops, run it again to carry on where it left off.
  * Delete that folder to download everything afresh.
  *
@@ -11,15 +12,21 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
-import { chunk, fetchJson, seed, sleep } from "./lib/seed.mjs";
+import { fetchJson, seed, sleep, streamCSV } from "./lib/seed.mjs";
 
-const MET_API      = "https://collectionapi.metmuseum.org/public/collection/v1";
-const CONCURRENCY  = 25;
-const BATCH_MS     = 400;   // about 60 requests a second; the Met asks for at most 80
+const MET_API = "https://collectionapi.metmuseum.org/public/collection/v1";
+// The Met's bulk export. It has no image addresses, but it does say which objects are
+// public domain, which saves requesting the half that aren't.
+const MET_CSV = "https://media.githubusercontent.com/media/metmuseum/openaccess/master/MetObjects.csv";
+const MAX_RATE = 20;    // requests a second
+const MIN_RATE = 3;
+const MAX_IN_FLIGHT = 20;
+const MAX_TRIES = 8;     // per object
+const PAUSES = [1, 2, 5, 10, 15, 30, 30]; // minutes, for each block in a row
 const MAX_FAILURES = 0.005; // share of objects that may fail before refusing to publish
-const CACHE_DIR    = new URL("../.seed-cache/", import.meta.url);
-const CACHE        = new URL("met.jsonl", CACHE_DIR);
-const CACHE_DAYS   = 7;
+const CACHE_DIR = new URL("../.seed-cache/", import.meta.url);
+const CACHE = new URL("met.jsonl", CACHE_DIR);
+const CACHE_DAYS = 7;
 
 function normalize(raw) {
   if (!raw || !raw.objectID) return null;
@@ -67,28 +74,74 @@ function loadCache() {
   return seen;
 }
 
-/** Download objects into `seen`, returning the IDs that failed. */
+/**
+ * Download objects into `seen`, returning the IDs that failed.
+ *
+ * The Met's bot protection refuses the odd request at any speed, so a refusal just goes
+ * to the back of the queue. When most requests are refused it has blocked us: stop
+ * completely for a while, then carry on more slowly.
+ */
 async function download(ids, seen) {
+  const queue = ids.map((id) => ({ id, tries: 0 }));
   const failed = [];
-  for (const [i, batch] of chunk(ids, CONCURRENCY).entries()) {
-    const pace = sleep(BATCH_MS);
-    const results = await Promise.allSettled(
-      batch.map((id) => fetchJson(`${MET_API}/objects/${id}`))
-    );
-    let lines = "";
-    results.forEach((r, j) => {
-      if (r.status === "rejected") return failed.push(batch[j]);
-      const art = normalize(r.value);
-      seen.set(batch[j], art);
-      lines += JSON.stringify({ id: batch[j], art }) + "\n";
-    });
-    appendFileSync(CACHE, lines);
-    if (!lines && batch.length === CONCURRENCY) {
-      throw new Error(`the Met API is refusing requests (${results[0].reason.message}). ` +
-        "Progress is saved: wait a while, then run this again.");
+  const running = new Set();
+  let recent = []; // outcomes of the last requests, true for success
+  let next = 0;
+  let done = 0;
+  let rate = MAX_RATE;
+  let pauses = 0;
+  let sinceChange = 0; // successes since the rate last changed
+
+  async function request(job) {
+    let ok = true;
+    try {
+      const art = normalize(await fetchJson(`${MET_API}/objects/${job.id}`, { retries: 0 }));
+      seen.set(job.id, art);
+      appendFileSync(CACHE, JSON.stringify({ id: job.id, art }) + "\n");
+      sinceChange++;
+      if (++done % 2000 === 0) {
+        const hours = (ids.length - done) / rate / 3600;
+        console.log(`  ${done} / ${ids.length}, about ${hours.toFixed(1)} hours left`);
+      }
+    } catch {
+      ok = false;
+      if (++job.tries < MAX_TRIES) queue.push(job);
+      else failed.push(job.id);
     }
-    if (i % 200 === 0) console.log(`  ${i * CONCURRENCY + batch.length} / ${ids.length}`);
-    await pace;
+    recent = [...recent.slice(-39), ok];
+    return ok;
+  }
+
+  while (next < queue.length || running.size) {
+    if (recent.length >= 20 && recent.filter((ok) => !ok).length > recent.length / 2) {
+      await Promise.all(running);
+      rate = Math.max(MIN_RATE, rate / 2);
+      sinceChange = 0;
+      // One request at a time until the Met lets us back in.
+      do {
+        if (pauses === PAUSES.length) {
+          throw new Error("the Met API is still refusing requests. " +
+            "Progress is saved: try again in a few hours, or tomorrow.");
+        }
+        const minutes = PAUSES[pauses++];
+        console.log(`  The Met has blocked us for now. Waiting ${minutes} min, then going slower...`);
+        await sleep(minutes * 60_000);
+      } while (next < queue.length && !(await request(queue[next++])));
+      recent = [];
+      continue;
+    }
+    if (sinceChange >= 1000) {
+      sinceChange = 0;
+      pauses = 0;
+      rate = Math.min(MAX_RATE, rate * 1.25);
+    }
+    if (next === queue.length || running.size >= MAX_IN_FLIGHT) {
+      await Promise.race(running);
+      continue;
+    }
+    const task = request(queue[next++]).finally(() => running.delete(task));
+    running.add(task);
+    await sleep(1000 / rate);
   }
   return failed;
 }
@@ -96,17 +149,21 @@ async function download(ids, seen) {
 seed("met", async () => {
   const list = await fetchJson(`${MET_API}/objects`);
   if (!list?.objectIDs?.length) throw new Error("the Met API returned no object IDs");
-  const ids = list.objectIDs;
+
+  console.log("Reading the Met's public domain list...");
+  const restricted = new Set();
+  for await (const row of streamCSV(MET_CSV)) {
+    if (row["Is Public Domain"] === "False") restricted.add(Number(row["Object ID"]));
+  }
+  if (!restricted.size) throw new Error("the Met's bulk export has changed format");
+  // Objects too new for the export are requested anyway; normalize() checks them.
+  const ids = list.objectIDs.filter((id) => !restricted.has(id));
 
   const seen = loadCache();
   const todo = ids.filter((id) => !seen.has(id));
-  console.log(`${ids.length} objects, ${ids.length - todo.length} already downloaded.`);
+  console.log(`${ids.length} public domain objects, ${ids.length - todo.length} already downloaded.`);
 
-  let failed = await download(todo, seen);
-  if (failed.length) {
-    console.log(`Retrying ${failed.length} that failed...`);
-    failed = await download(failed, seen);
-  }
+  const failed = await download(todo, seen);
   if (failed.length > ids.length * MAX_FAILURES) {
     throw new Error(`${failed.length} objects could not be downloaded. Progress is saved: run this again.`);
   }
