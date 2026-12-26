@@ -638,6 +638,7 @@ body {
       <option value="aic">Art Institute of Chicago</option>
       <option value="cma">Cleveland Museum of Art</option>
       <option value="nga">National Gallery of Art</option>
+      <option value="rijks">Rijksmuseum</option>
     </select>
     <div class="nav-presence" id="nav-presence" style="display:none">
       <div class="presence-dot"></div>
@@ -668,6 +669,7 @@ body {
         <option value="aic">Art Institute of Chicago</option>
         <option value="cma">Cleveland Museum of Art</option>
         <option value="nga">National Gallery of Art</option>
+        <option value="rijks">Rijksmuseum</option>
       </select>
       <input type="text" id="search-input" placeholder="Artist, department, keyword..." />
       <button onclick="doSearch()">search</button>
@@ -760,12 +762,12 @@ const PARTYKIT_HOST = window.PARTYKIT_HOST ||
   (location.hostname === "localhost" ? "localhost:1999" : location.hostname);
 const PARTY_NAME = "main";
 
-const MUSEUM_LABELS = { moma: "MoMA", met: "Met", aic: "AIC", cma: "CMA", nga: "NGA" };
+const MUSEUM_LABELS = { moma: "MoMA", met: "Met", aic: "AIC", cma: "CMA", nga: "NGA", rijks: "Rijksmuseum" };
 
 const MUSEUMS = {
   all: {
-    tagline: "Exploring five open archives spanning centuries of human creativity...",
-    footerHtml: "MoMA · The Met · Art Institute of Chicago · Cleveland Museum of Art · National Gallery of Art",
+    tagline: "Exploring six open archives spanning centuries of human creativity...",
+    footerHtml: "MoMA · The Met · Art Institute of Chicago · Cleveland Museum of Art · National Gallery of Art · Rijksmuseum",
     modalLink: "View on museum site",
     searchHints: ["painting","portrait","landscape","sculpture","drawing","photography","textile","medieval"],
   },
@@ -779,7 +781,7 @@ const MUSEUMS = {
     tagline: "Five thousand years of art from across the world...",
     footerHtml: '<a href="https://www.metmuseum.org/about-the-met/policies-and-documents/open-access" target="_blank" rel="noopener">The Met Open Access</a>',
     modalLink: "View on metmuseum.org",
-    searchHints: ["impressionism","greek","egypt","japanese","medieval","american","textile","sculpture"],
+    searchHints: ["rembrandt","greek","egypt","japanese","medieval","american","textile","sculpture"],
   },
   aic: {
     tagline: "From ancient civilizations to modern masters at the Art Institute of Chicago...",
@@ -791,13 +793,19 @@ const MUSEUMS = {
     tagline: "Exploring the art of cultures worldwide at the Cleveland Museum of Art...",
     footerHtml: '<a href="https://www.clevelandart.org/open-access" target="_blank" rel="noopener">Cleveland Museum of Art Open Access</a>',
     modalLink: "View on clevelandart.org",
-    searchHints: ["armor","medieval","egypt","japanese","silver","baroque","landscape","drawing"],
+    searchHints: ["armor","medieval","egypt","japanese","silver","rembrandt","landscape","drawing"],
   },
   nga: {
     tagline: "From Renaissance masters to American modernism at the National Gallery of Art...",
     footerHtml: '<a href="https://github.com/NationalGalleryOfArt/opendata" target="_blank" rel="noopener">National Gallery of Art Open Data</a>',
     modalLink: "View on nga.gov",
     searchHints: ["renaissance","dutch","american","monet","degas","landscape","portrait","baroque"],
+  },
+  rijks: {
+    tagline: "Eight centuries of Dutch art and history at the Rijksmuseum...",
+    footerHtml: '<a href="https://data.rijksmuseum.nl/" target="_blank" rel="noopener">Rijksmuseum Data Services</a>',
+    modalLink: "View on rijksmuseum.nl",
+    searchHints: ["rembrandt","vermeer","hokusai","portrait","ship","print","amsterdam","porcelain"],
   },
 };
 

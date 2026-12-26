@@ -5,14 +5,15 @@
  * Data model, per museum prefix:
  *   <p>:ids             -> List of artwork IDs
  *   <p>:artwork:<id>    -> Hash of artwork fields
- *   <p>:search:<term>   -> Set of IDs matching that term
+ *   <p>:search:<term>   -> Set of all IDs matching that term
+ *   <p>:sample:<term>   -> Set of MAX_MATCHES of them, for terms with more than that
  *
  * Flags, for every script:
  *   --dry-run   fetch and report, write nothing (no Redis credentials needed)
  *   --force     publish even if the collection would shrink by more than 20%
  */
 
-import { indexTerms } from "../../party/search-terms.mjs";
+import { indexTerms, MAX_MATCHES, spread } from "../../party/search-terms.mjs";
 
 const REDIS_URL   = process.env.UPSTASH_REDIS_REST_URL;
 const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -25,7 +26,7 @@ const FIELDS = [
 ];
 
 const MIN_IDS_PER_TERM = 2;    // terms matching one work aren't worth a key each
-const MAX_IDS_PER_TERM = 1000; // keep in step with MAX_SEARCH_OFFSET in party/api.ts
+const MAX_IDS_PER_REQUEST = 50_000; // about half a megabyte
 const MIN_KEPT = 0.8;          // refuse to publish less than this share of what's live
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -165,10 +166,10 @@ export function seed(prefix, fetchArtworks) {
 function buildIndex(artworks) {
   const index = new Map();
   for (const art of artworks) {
-    for (const term of indexTerms(art.artist, art.department, art.title)) {
+    for (const term of indexTerms(art.artist, art.department, art.title, art.keywords)) {
       const ids = index.get(term);
       if (!ids) index.set(term, [art.id]);
-      else if (ids.length < MAX_IDS_PER_TERM) ids.push(art.id);
+      else ids.push(art.id);
     }
   }
   for (const [term, ids] of index) if (ids.length < MIN_IDS_PER_TERM) index.delete(term);
@@ -185,12 +186,14 @@ async function publish(prefix, fetched, live) {
   // Paged APIs can repeat a record when the collection changes mid-download.
   const artworks = [...new Map(fetched.map((a) => [a.id, a])).values()];
   const index = buildIndex(artworks);
-  const postings = [...index.values()].reduce((n, ids) => n + ids.length, 0);
+  const terms = [...index];
+  const common = terms.filter(([, ids]) => ids.length > MAX_MATCHES).length;
+  const postings = terms.reduce((n, [, ids]) => n + ids.length, common * MAX_MATCHES);
   const megabytes = artworks.reduce((n, a) => n + FIELDS.join("").length + FIELDS.reduce(
     (m, f) => m + Buffer.byteLength(String(a[f] ?? "")), 0), postings * 8) / 1e6;
 
   console.log(`\n${artworks.length} artworks, ${index.size} search terms.`);
-  console.log(`Needs roughly ${(artworks.length + index.size * 2).toLocaleString("en")} Redis commands ` +
+  console.log(`Needs roughly ${(artworks.length + index.size * 3 + common).toLocaleString("en")} Redis commands ` +
     `and ${Math.ceil(megabytes)} MB of storage; check that your Upstash plan allows it.`);
 
   if (artworks.length === 0) throw new Error("no artworks were fetched, so nothing was changed.");
@@ -211,12 +214,23 @@ async function publish(prefix, fetched, live) {
   }
 
   console.log("Replacing search terms...");
-  for (const batch of chunk([...index], 25)) {
-    await redis(batch.flatMap(([term, ids]) => [
-      ["del", `${prefix}:search:${term}`],
-      ["sadd", `${prefix}:search:${term}`, ...ids],
-    ]), { endpoint: "multi-exec" });
+  let batch = [];
+  let size = 0;
+  for (const [term, ids] of terms) {
+    if (size + ids.length > MAX_IDS_PER_REQUEST || batch.length >= 75) {
+      if (batch.length) await redis(batch, { endpoint: "multi-exec" });
+      batch = [];
+      size = 0;
+    }
+    if (ids.length > MAX_IDS_PER_REQUEST) {
+      await replaceHugeTerm(prefix, term, ids);
+      continue;
+    }
+    batch.push(["del", `${prefix}:search:${term}`], ["sadd", `${prefix}:search:${term}`, ...ids],
+      ...sampleCommands(prefix, term, ids));
+    size += ids.length;
   }
+  if (batch.length) await redis(batch, { endpoint: "multi-exec" });
 
   console.log("Swapping in the new list...");
   await swapIds(prefix, artworks.map((a) => a.id));
@@ -224,6 +238,28 @@ async function publish(prefix, fetched, live) {
   console.log("Removing old records...");
   const removed = await removeStale(prefix, new Set(artworks.map((a) => a.id)), index);
   console.log(`Seed complete: ${artworks.length} ${prefix} artworks live, ${removed} old records removed.`);
+}
+
+/** Refresh the sample a search uses for a common term; see party/search-terms.mjs. */
+function sampleCommands(prefix, term, ids) {
+  const key = `${prefix}:sample:${term}`;
+  if (ids.length <= MAX_MATCHES) return [["del", key]];
+  const sample = [...ids].sort((a, b) => spread(a) - spread(b)).slice(0, MAX_MATCHES);
+  return [["del", key], ["sadd", key, ...sample]];
+}
+
+/** A term too big for one request: build it beside the live one, then rename it over. */
+async function replaceHugeTerm(prefix, term, ids) {
+  const key = `${prefix}:search:${term}`;
+  const next = `${key}:new`;
+  await redis([["del", next]]);
+  for (const part of chunk(ids, MAX_IDS_PER_REQUEST)) await redis([["sadd", next, ...part]]);
+  // Sample first: a search only looks for one once the full set is over MAX_MATCHES.
+  await redis(sampleCommands(prefix, term, ids), { endpoint: "multi-exec" });
+  await onlyOnce(["rename", next, key], async () => {
+    const [exists] = await redis([["exists", next]]);
+    return !exists;
+  });
 }
 
 /** Build the new ID list beside the live one, then rename it over the top. */
@@ -266,6 +302,7 @@ async function onlyOnce(command, wasApplied, retries = 4) {
 async function removeStale(prefix, ids, index) {
   const artworkKey = `${prefix}:artwork:`;
   const searchKey = `${prefix}:search:`;
+  const sampleKey = `${prefix}:sample:`;
   let cursor = "0";
   let removed = 0;
   do {
@@ -273,7 +310,8 @@ async function removeStale(prefix, ids, index) {
     cursor = String(next);
     const stale = keys.filter((k) =>
       (k.startsWith(artworkKey) && !ids.has(k.slice(artworkKey.length))) ||
-      (k.startsWith(searchKey) && !index.has(k.slice(searchKey.length))));
+      (k.startsWith(searchKey) && !index.has(k.slice(searchKey.length))) ||
+      (k.startsWith(sampleKey) && !index.has(k.slice(sampleKey.length))));
     if (stale.length) await redis([["del", ...stale]]);
     removed += stale.length;
   } while (cursor !== "0");

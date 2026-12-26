@@ -1,6 +1,18 @@
 // How text becomes search terms. Shared by the seed scripts, which write the
 // <museum>:search:<term> sets, and party/api.ts, which reads them. The two must agree:
 // a query word the index leaves out would make every multi-word search come back empty.
+//
+// <museum>:search:<term> holds every match. A term with more than MAX_MATCHES also has
+// <museum>:sample:<term>, holding the first MAX_MATCHES in spread() order, so that no
+// search has to load a list of 100,000 works.
+
+export const MAX_MATCHES = 2500;
+
+/**
+ * Sort key giving a fixed order that scatters neighbouring IDs. In plain ID order, works
+ * from one series sit together, and a long run without images leaves a batch nearly empty.
+ */
+export const spread = (id) => Math.imul(Number(id), 2654435761) >>> 0;
 
 const MIN_LENGTH = 3;
 const STOPWORDS = new Set(["the", "and", "for", "with", "from"]);
