@@ -16,7 +16,7 @@ import {
   type Artwork,
 } from "./redis";
 import { CORS } from "./resolve";
-import { queryTerms } from "./search-terms.mjs";
+import { MAX_MATCHES, queryTerms, spread } from "./search-terms.mjs";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: CORS });
@@ -25,7 +25,6 @@ const json = (body: unknown, status = 200) =>
 const MAX_ARTWORKS = 100;
 const MAX_PAGE = 1_000_000;
 const MAX_SEARCH_WORDS = 10;
-const MAX_SEARCH_OFFSET = 1000;
 const MAX_SEARCH_ROUNDS = 5;
 
 // About 40% of MoMA's records have no image. Sample extra when the caller wants images.
@@ -38,10 +37,37 @@ function intParam(raw: string | null, fallback: number, max: number, min = 1): n
 }
 
 /**
- * Sort key giving a fixed order that scatters neighbouring IDs. In plain ID order, works
- * from one series sit together, and a long run without images leaves a batch nearly empty.
+ * Find the works matching every word, one list of IDs per museum. At most MAX_MATCHES are
+ * returned: the shortest list is the starting point, and if even that one is long, its
+ * sample stands in for it. The other words are always checked against their full lists.
  */
-const spread = (id: string) => Math.imul(Number(id), 2654435761) >>> 0;
+async function findMatches(
+  redisUrl: string, redisToken: string, prefixes: string[], words: string[]
+): Promise<string[][]> {
+  const sizes = await redisPipeline(redisUrl, redisToken,
+    prefixes.flatMap((p) => words.map((w) => ["scard", `${p}:search:${w}`])));
+
+  const cmds: string[][] = [];
+  const cmdMuseums: number[] = [];
+  prefixes.forEach((p, i) => {
+    const counts = words.map((_, j) => Number(sizes[i * words.length + j].result) || 0);
+    const smallest = Math.min(...counts);
+    if (smallest === 0) return;
+    const keys = words.map((w) => `${p}:search:${w}`);
+    if (smallest > MAX_MATCHES) {
+      const j = counts.indexOf(smallest);
+      keys[j] = `${p}:sample:${words[j]}`;
+    }
+    cmds.push([keys.length === 1 ? "smembers" : "sinter", ...keys]);
+    cmdMuseums.push(i);
+  });
+
+  const matches: string[][] = prefixes.map(() => []);
+  if (cmds.length === 0) return matches;
+  const found = await redisPipeline(redisUrl, redisToken, cmds);
+  found.forEach((r, n) => { matches[cmdMuseums[n]] = (r.result as string[] | null) ?? []; });
+  return matches;
+}
 
 /**
  * Dispatch ?random / ?page / ?search. Returns null when none of them is present,
@@ -134,31 +160,22 @@ export async function handleApi(
     const prefixes = isAll ? ALL_MUSEUMS : [prefix];
     const limitPerMuseum = isAll ? 6 : 30;
 
-    const idSets = await Promise.all(
-      prefixes.map((p) => {
-        const keys = words.map((w) => `${p}:search:${w}`);
-        const cmd =
-          keys.length === 1
-            ? redisCmd(redisUrl, redisToken, "smembers", keys[0])
-            : redisCmd(redisUrl, redisToken, "sinter", ...keys);
-        return cmd as Promise<string[] | null>;
-      })
-    );
+    const idSets = await findMatches(redisUrl, redisToken, prefixes, words);
     // Upstash returns set members in a different order each time. Paging by offset needs a
     // fixed order, or batches repeat some works and skip others.
-    for (const ids of idSets) ids?.sort((a, b) => spread(a) - spread(b));
+    for (const ids of idSets) ids.sort((a, b) => spread(a) - spread(b));
 
     // Walk every museum's matches in step, one window at a time, so a single offset can
     // resume all of them. With imagesOnly a window may come back thin, so keep going
     // until there is at least half a batch to show.
-    const longest = Math.max(...idSets.map((ids) => ids?.length ?? 0));
+    const longest = Math.max(...idSets.map((ids) => ids.length));
     const enough = imagesOnly ? (limitPerMuseum * prefixes.length) / 2 : 0;
     const artworks: Artwork[] = [];
-    let offset = intParam(params.get("offset"), 0, MAX_SEARCH_OFFSET, 0);
+    let offset = intParam(params.get("offset"), 0, MAX_MATCHES, 0);
 
     for (let round = 0; round < MAX_SEARCH_ROUNDS && offset < longest; round++) {
       const pairs = idSets.flatMap((ids, i) =>
-        (ids ?? [])
+        ids
           .slice(offset, offset + limitPerMuseum)
           .map((id) => ({ prefix: prefixes[i], id }))
       );
