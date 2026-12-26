@@ -91,7 +91,8 @@ export function fullResUrl(museum: Museum, thumbnailUrl: string, w?: number): st
  *
  * met, nga and rijks are filtered at seed time, so every record in the index is already
  * clear: seed-met.mjs keeps only isPublicDomain works, seed-nga.mjs only rows with
- * openaccess === "1", seed-rijks.mjs only works marked public domain or CC0.
+ * openaccess === "1", seed-rijks.mjs only works marked public domain or CC0,
+ * minus those too recent for that to be right.
  *
  * aic and cma are NOT filtered at seed -- seed-aic.mjs takes every artwork with an
  * image_id, seed-cma.mjs uses has_image=1 only. Both collections contain

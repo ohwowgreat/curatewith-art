@@ -138,12 +138,22 @@ function normalize(xml) {
   };
 }
 
+// The museum marks some recent works as public domain that can't be, such as exhibition
+// posters from the 1990s. EU copyright lasts until 70 years after the maker's death.
+const LAST_CLEAR_YEAR = new Date().getFullYear() - 71;
+
+function tooRecent(art) {
+  const made = Math.min(...(art.date.match(/\b\d{4}\b/g) ?? []).map(Number)); // Infinity if undated
+  const died = Number(art.artistBio.split("–")[1]);
+  return (made !== Infinity && made > LAST_CLEAR_YEAR) || died > LAST_CLEAR_YEAR;
+}
+
 /**
  * Decide what a downloaded work looks like on the site. Kept apart from normalize() so
  * that changing it doesn't mean downloading everything again.
  */
 function present(art) {
-  if (SKIP_TYPES.has(art.classification)) return null;
+  if (SKIP_TYPES.has(art.classification) || tooRecent(art)) return null;
   const artist = /^(anoniem|anonymous)\b/i.test(art.artist) ? "Anonymous"
     : art.artist === "unknown" ? "Unknown" : art.artist;
   const classification = TYPES[art.classification] ?? art.classification;
@@ -254,6 +264,6 @@ seed("rijks", async () => {
   }
   console.log(`${state.size - state.artworks.size} had no usable image.`);
   const artworks = [...state.artworks.values()].map(present).filter(Boolean);
-  console.log(`Leaving out ${state.artworks.size - artworks.length} letters, reproductions and other paperwork.`);
+  console.log(`Leaving out ${state.artworks.size - artworks.length} that are paperwork, reproductions or too recent.`);
   return artworks;
 });

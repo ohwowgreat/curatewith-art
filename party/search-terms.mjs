@@ -6,7 +6,7 @@
 // <museum>:sample:<term>, holding the first MAX_MATCHES in spread() order, so that no
 // search has to load a list of 100,000 works.
 
-export const MAX_MATCHES = 1000;
+export const MAX_MATCHES = 2500;
 
 /**
  * Sort key giving a fixed order that scatters neighbouring IDs. In plain ID order, works
