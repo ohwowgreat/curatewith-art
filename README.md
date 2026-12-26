@@ -6,7 +6,7 @@ Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 
 ## What it does
 
-**Search** — full-text search across MoMA, The Met, Art Institute of Chicago, Cleveland Museum of Art, National Gallery of Art, and the Rijksmuseum simultaneously. Results pull from Redis-indexed open-access collection data seeded from each museum's public API.
+**Search** — search by artist, title, department, type, material, or nationality across MoMA, The Met, Art Institute of Chicago, Cleveland Museum of Art, National Gallery of Art, and the Rijksmuseum simultaneously. Results pull from Redis-indexed open-access collection data seeded from each museum's public API.
 
 **Curate together** — a shared four-slot board synced in real time via WebSocket. Anyone visiting the same URL sees the same board and can add or swap artworks. Online presence (names, visitor count) is shown live in the nav.
 

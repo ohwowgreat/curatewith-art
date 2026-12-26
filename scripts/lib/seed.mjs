@@ -13,7 +13,7 @@
  *   --force     publish even if the collection would shrink by more than 20%
  */
 
-import { indexTerms, MAX_MATCHES, spread } from "../../party/search-terms.mjs";
+import { indexTerms, nameTerms, singular, MAX_MATCHES, spread } from "../../party/search-terms.mjs";
 
 const REDIS_URL   = process.env.UPSTASH_REDIS_REST_URL;
 const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -166,14 +166,37 @@ export function seed(prefix, fetchArtworks) {
 function buildIndex(artworks) {
   const index = new Map();
   for (const art of artworks) {
-    for (const term of indexTerms(art.artist, art.department, art.title, art.keywords)) {
+    for (const term of indexTerms(art)) {
       const ids = index.get(term);
       if (!ids) index.set(term, [art.id]);
       else ids.push(art.id);
     }
   }
+  joinPlurals(index, artworks);
   for (const [term, ids] of index) if (ids.length < MIN_IDS_PER_TERM) index.delete(term);
   return index;
+}
+
+/**
+ * File works under both forms of a word, so "print" and "prints" find the same ones. Words
+ * that are mostly artists' names are left alone: Ansel Adams isn't several Adams.
+ */
+function joinPlurals(index, artworks) {
+  const inNames = new Map(); // term -> works with it in the artist's name
+  for (const art of artworks) {
+    for (const term of new Set(nameTerms(art))) inNames.set(term, (inNames.get(term) ?? 0) + 1);
+  }
+  const plurals = new Map(); // singular -> its plurals
+  for (const [term, ids] of index) {
+    const single = singular(term);
+    if (single === term || (inNames.get(term) ?? 0) * 2 >= ids.length) continue;
+    plurals.set(single, [...(plurals.get(single) ?? []), term]);
+  }
+  for (const [single, terms] of plurals) {
+    const ids = new Set(index.get(single));
+    for (const term of terms) for (const id of index.get(term)) ids.add(id);
+    for (const term of [single, ...terms]) index.set(term, [...ids]);
+  }
 }
 
 /**

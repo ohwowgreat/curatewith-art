@@ -16,7 +16,7 @@ import {
   type Artwork,
 } from "./redis";
 import { CORS } from "./resolve";
-import { MAX_MATCHES, queryTerms, spread } from "./search-terms.mjs";
+import { MAX_MATCHES, queryTerms, singular, spread } from "./search-terms.mjs";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: CORS });
@@ -25,6 +25,7 @@ const json = (body: unknown, status = 200) =>
 const MAX_ARTWORKS = 100;
 const MAX_PAGE = 1_000_000;
 const MAX_SEARCH_WORDS = 10;
+const MAX_LOADED = 20_000; // most IDs to load for one search of one museum
 const MAX_SEARCH_ROUNDS = 5;
 
 // About 40% of MoMA's records have no image. Sample extra when the caller wants images.
@@ -37,26 +38,40 @@ function intParam(raw: string | null, fallback: number, max: number, min = 1): n
 }
 
 /**
- * Find the works matching every word, one list of IDs per museum. At most MAX_MATCHES are
- * returned: the shortest list is the starting point, and if even that one is long, its
- * sample stands in for it. The other words are always checked against their full lists.
+ * Find the works matching every word, one list of IDs per museum: all of them, unless
+ * more than MAX_LOADED match. Then the least common word is looked up in its sample of
+ * MAX_MATCHES works instead of its full list, which can hold 400,000.
  */
 async function findMatches(
   redisUrl: string, redisToken: string, prefixes: string[], words: string[]
 ): Promise<string[][]> {
-  const sizes = await redisPipeline(redisUrl, redisToken,
-    prefixes.flatMap((p) => words.map((w) => ["scard", `${p}:search:${w}`])));
+  const checks = (p: string) => [
+    ["sintercard", String(words.length), ...words.map((w) => `${p}:search:${w}`),
+      "limit", String(MAX_LOADED + 1)],
+    ...words.flatMap((w) => [w, singular(w)].map((term) => ["scard", `${p}:search:${term}`])),
+  ];
+  const checked = await redisPipeline(redisUrl, redisToken, prefixes.flatMap(checks));
+  const perMuseum = 1 + words.length * 2;
 
   const cmds: string[][] = [];
   const cmdMuseums: number[] = [];
   prefixes.forEach((p, i) => {
-    const counts = words.map((_, j) => Number(sizes[i * words.length + j].result) || 0);
+    const [matching, ...sizes] = checked
+      .slice(i * perMuseum, (i + 1) * perMuseum)
+      .map((r) => Number(r.result) || 0);
+    // The index already joins "print" and "prints", but it can't join a plural that no
+    // work uses, so look those up by their singular.
+    const terms = words.map((w, j) => (sizes[j * 2] ? w : singular(w)));
+    const counts = words.map((_, j) => sizes[j * 2] || sizes[j * 2 + 1]);
     const smallest = Math.min(...counts);
-    if (smallest === 0) return;
-    const keys = words.map((w) => `${p}:search:${w}`);
-    if (smallest > MAX_MATCHES) {
+    const asTyped = terms.every((t, j) => t === words[j]);
+    if (smallest === 0 || (asTyped && matching === 0)) return;
+    const keys = terms.map((t) => `${p}:search:${t}`);
+    // For a single word the sample is exactly what would be shown anyway.
+    const loadAll = words.length > 1 && asTyped && matching <= MAX_LOADED;
+    if (smallest > MAX_MATCHES && !loadAll) {
       const j = counts.indexOf(smallest);
-      keys[j] = `${p}:sample:${words[j]}`;
+      keys[j] = `${p}:sample:${terms[j]}`;
     }
     cmds.push([keys.length === 1 ? "smembers" : "sinter", ...keys]);
     cmdMuseums.push(i);
@@ -163,7 +178,7 @@ export async function handleApi(
     const idSets = await findMatches(redisUrl, redisToken, prefixes, words);
     // Upstash returns set members in a different order each time. Paging by offset needs a
     // fixed order, or batches repeat some works and skip others.
-    for (const ids of idSets) ids.sort((a, b) => spread(a) - spread(b));
+    for (const ids of idSets) ids.sort((a, b) => spread(a) - spread(b)).splice(MAX_MATCHES);
 
     // Walk every museum's matches in step, one window at a time, so a single offset can
     // resume all of them. With imagesOnly a window may come back thin, so keep going
