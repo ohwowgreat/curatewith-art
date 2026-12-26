@@ -1,6 +1,5 @@
-// Upstash Redis REST helpers, shared by the PartyKit server and the Cloudflare Worker.
-// Extracted from party/server.ts 2026-08-18 so the resolve route can run from either
-// runtime without a second copy of this code.
+// Upstash Redis REST helpers, shared by the collection routes (party/api.ts) and the
+// plates route (party/resolve.ts).
 
 export async function redisCmd(
   url: string,

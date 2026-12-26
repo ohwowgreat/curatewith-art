@@ -1,11 +1,7 @@
 // The read-only collection routes: ?random, ?page, ?search.
 //
-// Extracted from party/server.ts 2026-08-18 so they can be served by the Cloudflare
-// Worker on the curatewith.art zone. They are stateless reads over Upstash's REST API
-// and never needed PartyKit; only the curate-together board does, because that is the
-// one piece using WebSockets and room state.
-//
-// Shared by both runtimes so there is exactly one implementation of each route.
+// Stateless reads over Upstash's REST API, called from worker.js. The curate-together
+// board is separate (party/room.ts), because it needs WebSockets and room state.
 
 import {
   redisCmd,

@@ -17,8 +17,6 @@ Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 - **Shared board** — `party/room.ts`, a Cloudflare Durable Object per room that syncs over WebSocket and saves the board
 - **Database** — [Upstash Redis](https://upstash.com) (REST API), filled by the seed scripts
 
-The site used to run on [PartyKit](https://partykit.io). `party/server.ts` and `partykit.json` are left over from that and aren't used.
-
 ## Museum data
 
 All collections are open-access. Seed scripts in `scripts/` pull from each museum's public API or data files and write into Redis.
