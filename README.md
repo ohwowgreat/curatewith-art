@@ -12,10 +12,12 @@ Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 
 ## Stack
 
-- **Frontend** — single-file `public/index.html`, vanilla JS, no build step
-- **Backend** — `party/server.ts`, a [PartyKit](https://partykit.io) edge server handling both HTTP artwork queries and WebSocket room state
-- **Database** — [Upstash Redis](https://upstash.com) (REST API), shared with museum seed data
-- **Proxy** — `worker.js`, a Cloudflare Worker that routes `curatewith.art` to the PartyKit deployment
+- **Frontend** — single-file `public/index.html`, vanilla JS, bundled into the Worker as a text module
+- **Backend** — `worker.js`, a Cloudflare Worker that serves the page, the artwork queries (`party/api.ts`) and full-size image lookups (`party/resolve.ts`)
+- **Shared board** — `party/room.ts`, a Cloudflare Durable Object per room that syncs over WebSocket and saves the board
+- **Database** — [Upstash Redis](https://upstash.com) (REST API), filled by the seed scripts
+
+The site used to run on [PartyKit](https://partykit.io). `party/server.ts` and `partykit.json` are left over from that and aren't used.
 
 ## Museum data
 
@@ -38,10 +40,28 @@ Most take a few minutes. Chicago takes about half an hour because of its rate li
 
 ## Deploy
 
+Pushing to `main` deploys everything through GitHub Actions: the page, the API and the shared board all run in the one Cloudflare Worker. `wrangler.toml` holds its settings, including the `curatewith.art/*` route.
+
+The workflow needs two GitHub repository secrets (Settings → Secrets and variables → Actions):
+
+- `CLOUDFLARE_ACCOUNT_ID` — the Cloudflare account that runs the Worker
+- `CLOUDFLARE_API_TOKEN` — a Cloudflare API token made from the "Edit Cloudflare Workers" template, with access to `curatewith.art`
+
+If a deploy fails with `Authentication error [code: 10000]`, one of these is wrong or the token has expired.
+
+To deploy from your own computer instead, use Node 22.19 or later:
+
 ```bash
-npx wrangler deploy
+npm ci
+npx wrangler login
+npm run deploy
 ```
 
-This deploys everything: the page, the API and the shared board all run in the one Cloudflare Worker. Pushing to `main` does the same through GitHub Actions.
+To check the build without publishing, run `npm run deploy -- --dry-run`.
 
-Required secrets (set via `npx wrangler secret put KEY`): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
+The Worker reads the database with two secrets of its own, stored in Cloudflare rather than GitHub. Deploys keep them, so they only need setting once:
+
+```bash
+npx wrangler secret put UPSTASH_REDIS_REST_URL
+npx wrangler secret put UPSTASH_REDIS_REST_TOKEN
+```
