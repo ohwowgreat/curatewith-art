@@ -16,7 +16,7 @@ import { fetchJson, seed, sleep, streamCSV } from "./lib/seed.mjs";
 
 const MET_API = "https://collectionapi.metmuseum.org/public/collection/v1";
 // The Met's bulk export. It has no image addresses, but it does say which objects are
-// public domain, which saves requesting the half that aren't.
+// public domain, which saves requesting the half that aren't, and where each comes from.
 const MET_CSV = "https://media.githubusercontent.com/media/metmuseum/openaccess/master/MetObjects.csv";
 const MAX_RATE = 20;    // requests a second
 const MIN_RATE = 3;
@@ -152,8 +152,11 @@ seed("met", async () => {
 
   console.log("Reading the Met's public domain list...");
   const restricted = new Set();
+  const extras = new Map(); // object ID -> searchable details the site doesn't show
   for await (const row of streamCSV(MET_CSV)) {
-    if (row["Is Public Domain"] === "False") restricted.add(Number(row["Object ID"]));
+    const id = Number(row["Object ID"]);
+    if (row["Is Public Domain"] === "False") restricted.add(id);
+    else extras.set(id, { origin: `${row.Culture} ${row.Country}`, keywords: row["Object Name"] });
   }
   if (!restricted.size) throw new Error("the Met's bulk export has changed format");
   // Objects too new for the export are requested anyway; normalize() checks them.
@@ -168,5 +171,5 @@ seed("met", async () => {
     throw new Error(`${failed.length} objects could not be downloaded. Progress is saved: run this again.`);
   }
   if (failed.length) console.log(`Skipping ${failed.length} objects that could not be downloaded.`);
-  return ids.map((id) => seen.get(id)).filter(Boolean);
+  return ids.filter((id) => seen.get(id)).map((id) => ({ ...seen.get(id), ...extras.get(id) }));
 });

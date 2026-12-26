@@ -34,7 +34,8 @@ function normalize(raw) {
 
   return { id, title, artist, artistBio: artistBio.slice(0, 200),
     nationality: nationality.slice(0, 100), date, medium, dimensions,
-    classification, department, url, thumbnailUrl };
+    classification, department, url, thumbnailUrl,
+    origin: Array.isArray(raw.culture) ? raw.culture.join(" ") : "" };
 }
 
 async function fetchPage(skip) {
