@@ -8,7 +8,7 @@
 // Every transform below was verified live 2026-08-18 (see the table in
 // ~/.claude/plans/deck-plates-via-curatewith-art.md).
 
-export type Museum = "met" | "aic" | "cma" | "nga" | "moma";
+export type Museum = "met" | "aic" | "cma" | "nga" | "moma" | "rijks";
 
 export interface Credit {
   artist: string;
@@ -50,8 +50,8 @@ export function iiifResize(url: string, size: string): string {
 }
 
 /** Target size segment for IIIF museums. `w` is a pixel width; omit for native size. */
-function iiifSize(w?: number): string {
-  return w && Number.isFinite(w) && w > 0 ? `${Math.round(w)},` : "full";
+function iiifSize(w?: number, native = "full"): string {
+  return w && Number.isFinite(w) && w > 0 ? `${Math.round(w)},` : native;
 }
 
 /**
@@ -64,6 +64,8 @@ function iiifSize(w?: number): string {
  *   met  /web-large/DP113911.jpg    -> /original/DP113911.jpg     2703 x 2943
  *   cma  1925.943_web.jpg           -> 1925.943_print.jpg         2479 x 3400
  *        (_full.jpg returns 404 -- _print is the top tier)
+ *   rijks /full/400,/0/default.jpg  -> /full/max/0/default.jpg    3260 x 5380
+ *        (IIIF 3, where "full" is not a size: it returns 400)
  */
 export function fullResUrl(museum: Museum, thumbnailUrl: string, w?: number): string | null {
   if (!thumbnailUrl) return null;
@@ -71,6 +73,8 @@ export function fullResUrl(museum: Museum, thumbnailUrl: string, w?: number): st
     case "aic":
     case "nga":
       return iiifResize(thumbnailUrl, iiifSize(w));
+    case "rijks":
+      return iiifResize(thumbnailUrl, iiifSize(w, "max"));
     case "met":
       return thumbnailUrl.replace("/web-large/", "/original/");
     case "cma":
@@ -85,9 +89,9 @@ export function fullResUrl(museum: Museum, thumbnailUrl: string, w?: number): st
 /**
  * Licence posture per museum.
  *
- * met and nga are filtered at seed time, so every record in the index is already
- * clear: seed-met.mjs pulls from ?isPublicDomain=true, seed-nga.mjs keeps only
- * rows with openaccess === "1".
+ * met, nga and rijks are filtered at seed time, so every record in the index is already
+ * clear: seed-met.mjs keeps only isPublicDomain works, seed-nga.mjs only rows with
+ * openaccess === "1", seed-rijks.mjs only works marked public domain or CC0.
  *
  * aic and cma are NOT filtered at seed -- seed-aic.mjs takes every artwork with an
  * image_id, seed-cma.mjs uses has_image=1 only. Both collections contain
@@ -99,6 +103,7 @@ export function fullResUrl(museum: Museum, thumbnailUrl: string, w?: number): st
 const SEED_FILTERED: Partial<Record<Museum, string>> = {
   met: "Public domain (Met Open Access, CC0)",
   nga: "Open access (National Gallery of Art)",
+  rijks: "Public domain (Rijksmuseum)",
 };
 
 async function checkAic(id: string): Promise<{ ok: boolean; license: string }> {

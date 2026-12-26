@@ -1,12 +1,12 @@
 # curatewith.art
 
-A collaborative art browsing tool built on open museum collections. Browse hundreds of thousands of artworks from five institutions, search across all of them at once, and build a shared "curate together" board in real time with anyone in the same room.
+A collaborative art browsing tool built on open museum collections. Browse hundreds of thousands of artworks from six institutions, search across all of them at once, and build a shared "curate together" board in real time with anyone in the same room.
 
 Inspired by [Jess Yin's enterportal.xyz](https://enterportal.xyz).
 
 ## What it does
 
-**Search** — full-text search across MoMA, The Met, Art Institute of Chicago, Cleveland Museum of Art, and National Gallery of Art simultaneously. Results pull from Redis-indexed open-access collection data seeded from each museum's public API.
+**Search** — full-text search across MoMA, The Met, Art Institute of Chicago, Cleveland Museum of Art, National Gallery of Art, and the Rijksmuseum simultaneously. Results pull from Redis-indexed open-access collection data seeded from each museum's public API.
 
 **Curate together** — a shared four-slot board synced in real time via WebSocket. Anyone visiting the same URL sees the same board and can add or swap artworks. Online presence (names, visitor count) is shown live in the nav.
 
@@ -27,13 +27,14 @@ UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-met.mj
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-aic.mjs
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-cma.mjs
 UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-nga.mjs
+UPSTASH_REDIS_REST_URL=... UPSTASH_REDIS_REST_TOKEN=... node scripts/seed-rijks.mjs
 ```
 
 Add `--dry-run` to download and report without writing anything; it needs no Redis credentials. Each run prints roughly how many Redis commands and how much storage it needs, so check that against your Upstash plan first.
 
 The site stays up while a script runs: new data is written alongside the old, swapped in, and only then are old records removed. A script changes nothing if the download is incomplete, or if the collection would shrink by more than 20% (`--force` overrides that).
 
-Most take a few minutes. Chicago takes about half an hour because of its rate limit. The Met takes four hours or more: its API serves one object at a time and blocks callers that go too fast, so the script goes gently and waits out any block. If it stops, run it again and it carries on where it left off.
+Most take a few minutes. Chicago takes about half an hour because of its rate limit. The Met takes four hours or more: its API serves one object at a time and blocks callers that go too fast, so the script goes gently and waits out any block. The Rijksmuseum takes about an hour, because it has about 740,000 public domain works. If either of those two stops, run it again and it carries on where it left off.
 
 ## Deploy
 

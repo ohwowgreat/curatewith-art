@@ -166,7 +166,7 @@ export function seed(prefix, fetchArtworks) {
 function buildIndex(artworks) {
   const index = new Map();
   for (const art of artworks) {
-    for (const term of indexTerms(art.artist, art.department, art.title)) {
+    for (const term of indexTerms(art.artist, art.department, art.title, art.keywords)) {
       const ids = index.get(term);
       if (!ids) index.set(term, [art.id]);
       else ids.push(art.id);

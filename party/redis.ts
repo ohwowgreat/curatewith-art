@@ -76,5 +76,5 @@ export async function fetchArtworkPairs(
     .filter(Boolean) as Artwork[];
 }
 
-export const SINGLE_MUSEUMS = new Set(["moma", "met", "aic", "cma", "nga"]);
-export const ALL_MUSEUMS = ["moma", "met", "aic", "cma", "nga"];
+export const SINGLE_MUSEUMS = new Set(["moma", "met", "aic", "cma", "nga", "rijks"]);
+export const ALL_MUSEUMS = ["moma", "met", "aic", "cma", "nga", "rijks"];
