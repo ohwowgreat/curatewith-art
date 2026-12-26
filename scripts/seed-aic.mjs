@@ -10,7 +10,7 @@
 import { fetchJson, seed, sleep } from "./lib/seed.mjs";
 
 const AIC_API      = "https://api.artic.edu/api/v1/artworks";
-const FIELDS       = "id,title,artist_display,date_display,medium_display,dimensions,department_title,image_id,artwork_type_title,place_of_origin";
+const FIELDS       = "id,title,artist_display,date_display,medium_display,dimensions,department_title,image_id,artwork_type_title,place_of_origin,style_titles,classification_titles,subject_titles";
 const PAGE_SIZE    = 100;
 const REQUEST_GAP  = 1100; // ms, to stay under the rate limit
 
@@ -27,8 +27,11 @@ function normalize(raw) {
   const department   = raw.department_title || "";
   const nationality  = raw.place_of_origin || "";
   const url          = `https://www.artic.edu/artworks/${id}`;
+  // Styles, subjects and the like: searchable but not shown. Qualifiers go: "drawings (visual works)".
+  const keywords     = [raw.style_titles, raw.classification_titles, raw.subject_titles]
+    .flatMap((titles) => titles ?? []).join(" ").replace(/\([^)]*\)/g, "");
   return { id, title, artist, artistBio: "", nationality, date, medium,
-    dimensions, classification, department, url, thumbnailUrl };
+    dimensions, classification, department, url, thumbnailUrl, keywords };
 }
 
 seed("aic", async () => {

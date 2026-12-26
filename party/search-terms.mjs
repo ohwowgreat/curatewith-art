@@ -63,16 +63,19 @@ function originTerms(...texts) {
   return [...terms, ...terms.flatMap((t) => Object.hasOwn(ADJECTIVES, t) ? parts(ADJECTIVES[t]) : [])];
 }
 
-/**
- * Words for what a work is made of. A "gelatin silver print from a glass negative" is
- * neither silver nor glass, and an etching on "Japanese paper" is rarely Japanese.
- */
-function materialTerms(medium) {
-  const text = String(medium ?? "")
+/** A "gelatin silver print from a glass negative" is neither silver nor glass. */
+function withoutProcess(text) {
+  return String(text ?? "")
     .replace(/(?<=\b(?:gelatin|albumen|collodion)[\s-]+)silver\b/gi, "")
     .replace(/\bsilver(?=[\s-]+(?:gelatin|dye|bromide|chloride|platinum|prints?)\b)/gi, "")
     .replace(/\bgold[\s-]toned\b/gi, "")
     .replace(/\bfrom [^.;]{0,40}?\bnegatives?\b/gi, "");
+}
+
+/** What a work is made of. "Ivory wove paper" isn't ivory, and "Japanese paper" is used everywhere. */
+function materialTerms(medium) {
+  const text = withoutProcess(medium)
+    .replace(/\bivory(?=(?:[\s-]+(?!on\b)[\w-]+){0,4}[\s-]+(?:papers?|card|cardboard|board|cardstock|chine|vellum)\b)/gi, "");
   return parts(text).filter((t) => !NATIONS.has(t));
 }
 
@@ -83,7 +86,7 @@ function materialTerms(medium) {
 export function indexTerms(art) {
   return [...new Set([
     ...nameTerms(art),
-    ...parts(art.title, art.department, art.classification, art.keywords),
+    ...parts(art.title, art.department, art.classification, withoutProcess(art.keywords)),
     ...originTerms(art.nationality, art.origin),
     ...materialTerms(art.medium),
   ])];
@@ -95,6 +98,6 @@ export const nameTerms = (art) => parts(art.artist);
 /** Terms to look up for a visitor's query. */
 export function queryTerms(query) {
   const terms = [...new Set(words(query).filter(keep))];
-  // materialTerms() doesn't file "gelatin silver prints" under silver.
+  // withoutProcess() doesn't file "gelatin silver prints" under silver.
   return /\b(?:gelatin|albumen)\b/i.test(query ?? "") ? terms.filter((t) => t !== "silver") : terms;
 }
