@@ -12,7 +12,7 @@ routes = [
 # One 34 KB file, so bundling it beats a static-assets binding: nothing to bind,
 # nothing to fall out of sync.
 rules = [
-  { type = "Text", globs = ["**/*.html"] }
+  { type = "Text", globs = ["**/*.html"], fallthrough = false }
 ]
 
 # The curate-together board: one Durable Object per room (party/room.ts).
