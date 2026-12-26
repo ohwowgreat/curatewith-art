@@ -1,11 +1,5 @@
-// The plates resolve route, written once and callable from either runtime:
-// the PartyKit server (party/server.ts) and the Cloudflare Worker (worker.js).
-//
-// It exists as a standalone handler because PartyKit's shared zone hit Cloudflare's
-// 10,000 custom-domain cap on 2026-08-18 and stopped accepting deploys, so the plates
-// path serves from the Worker on the curatewith.art zone instead. Keeping one
-// implementation means the museum rules in plates.ts still have exactly one caller
-// shape, whichever runtime is in front.
+// The plates resolve route, called from worker.js. It is the only caller of the museum
+// rules in plates.ts.
 
 import { fullResUrl, verifyLicense, creditFrom, type Museum } from "./plates";
 import { fetchArtworkPairs, SINGLE_MUSEUMS, ALL_MUSEUMS } from "./redis";
